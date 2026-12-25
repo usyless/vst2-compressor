@@ -192,6 +192,14 @@ set_target_properties(vst2-compressor PROPERTIES
 )
 target_link_libraries(vst2-compressor PRIVATE vst2comp_common kernel32)
 
+# Copy the default sidecar config next to vst2-compressor.dll in build/bin/
+add_custom_command(TARGET vst2-compressor POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/config/vst2-compressor.json"
+        "$<TARGET_FILE_DIR:vst2-compressor>/vst2-compressor.json"
+    VERBATIM
+)
+
 ##### Unit & integration tests
 if(VST2COMP_BUILD_TESTS)
     enable_testing()
