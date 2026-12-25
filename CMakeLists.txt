@@ -205,3 +205,18 @@ if(VST2COMP_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+##### clang-tidy static analysis target
+find_program(CLANG_TIDY_EXECUTABLE clang-tidy)
+if(CLANG_TIDY_EXECUTABLE)
+    file(GLOB _tidy_tests CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/*_test.cpp")
+    add_custom_target(clang-tidy
+        COMMAND "${CLANG_TIDY_EXECUTABLE}" -p "${CMAKE_BINARY_DIR}"
+            "${PROJECT_SOURCE_DIR}/src/vst2_plugin.cpp"
+            ${_tidy_tests}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        COMMENT "Running clang-tidy across all project sources..."
+        USES_TERMINAL
+        VERBATIM
+    )
+endif()
