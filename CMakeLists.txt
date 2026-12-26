@@ -179,9 +179,10 @@ elseif(MSVC)
     )
 endif()
 
-##### vst2-compressor.dll (Headless VST2 64-bit audio compressor plugin)
+##### vst2-compressor.dll (VST2 64-bit audio compressor plugin with lightweight Win32 editor)
 add_library(vst2-compressor SHARED
     src/vst2_plugin.cpp
+    src/editor.cpp
     src/vst2_compressor.def
     resources/vst2_compressor.rc
 )
@@ -190,7 +191,7 @@ set_target_properties(vst2-compressor PROPERTIES
     PREFIX ""
     OUTPUT_NAME "vst2-compressor"
 )
-target_link_libraries(vst2-compressor PRIVATE vst2comp_common kernel32)
+target_link_libraries(vst2-compressor PRIVATE vst2comp_common kernel32 user32 gdi32 comctl32)
 
 # Copy the default sidecar config next to vst2-compressor.dll in build/bin/
 add_custom_command(TARGET vst2-compressor POST_BUILD
@@ -213,6 +214,7 @@ if(CLANG_TIDY_EXECUTABLE)
     add_custom_target(clang-tidy
         COMMAND "${CLANG_TIDY_EXECUTABLE}" -p "${CMAKE_BINARY_DIR}"
             "${PROJECT_SOURCE_DIR}/src/vst2_plugin.cpp"
+            "${PROJECT_SOURCE_DIR}/src/editor.cpp"
             ${_tidy_tests}
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         COMMENT "Running clang-tidy across all project sources..."

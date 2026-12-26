@@ -1,12 +1,12 @@
 <h1 align="center">vst2-compressor</h1>
-<h3 align="center">Headless, Zero-Latency, Lock-Free VST2 Audio Compressor for Equalizer APO</h3>
+<h3 align="center">Zero-Latency, Lock-Free VST2 Audio Compressor for Equalizer APO</h3>
 
 > [!IMPORTANT]
 > **Notice: This entire application, architecture, and codebase is 100% AI-generated.**
 
 A minimal, high-efficiency 64-bit Windows **VST2** audio compressor written in **C++23** using [`usylibpp`](https://github.com/usyless/usylibpp) (with `glaze` and `WIL`), designed specifically for system-wide leveling in **Equalizer APO** — evening out dynamic range for quiet/late-night listening or balancing speakers of wildly different volumes in voice calls.
 
-- **No GUI / No Graphics**: Headless DLL with zero `user32`/`gdi32`/UI dependencies — only imports `KERNEL32.dll` (statically linked CRT `/MT`).
+- **Minimal Native Win32 GUI**: Click **Open panel** in Equalizer APO's Configuration Editor to tune every parameter with plain native Win32 controls (preset dropdown, checkboxes, horizontal sliders, and direct numeric inputs) — zero external UI frameworks, zero runtime DLL dependencies (static `/MT`), and lazily instantiated only when the panel is open (zero UI overhead in `audiodg.exe`).
 - **Zero-Latency & Real-Time Safe**: `0` samples of latency (`initialDelay = 0`), zero heap allocations, zero mutexes/locks, and zero syscalls on the audio thread (`~1200x` realtime / `<0.1%` of one CPU core at 48 kHz stereo).
 - **Sidecar JSON Config with Live Hot-Reload**: Edit `vst2-compressor.json` in any text editor while listening or in a call and hear changes apply smoothly within ~50 ms with zero clicks or dropouts.
 - **Built-In Presets**: Ready-to-use `balanced`, `quiet_listening`, `voice_call`, and `gentle_leveler` presets.
@@ -25,6 +25,7 @@ A minimal, high-efficiency 64-bit Windows **VST2** audio compressor written in *
    ```text
    VSTPlugin: Library vst2-compressor.dll
    ```
+5. Optionally click **Open panel** in Equalizer APO's Configuration Editor to pick a preset and adjust sliders or type exact numbers directly (enable **Apply automatically** to hear changes live).
 
 > [!TIP]
 > **Multiple independent instances**: Because the sidecar filename matches the DLL stem (`<dll_stem>.json`), you can copy and rename the DLL — e.g., `vst2-compressor-voice.dll` + `vst2-compressor-voice.json` for a virtual voice-call device and `vst2-compressor-night.dll` + `vst2-compressor-night.json` for speakers.
@@ -130,7 +131,8 @@ VSTPlugin: Library vst2-compressor.dll Threshold 0.533 Ratio 0.263
 
 ## Architecture & Performance
 
-- **Minimal Self-Contained VST2 ABI (`include/vst2comp/vst2_abi.hpp`)**: No external Steinberg VST SDK required; `static_assert`s verify every `AEffect` field offset on x64 against Equalizer APO's `aeffectx.h`. Also handles Equalizer APO's `effEditGetRect` call safely with a static zero-size `VstRect` so clicking *Open panel* in Configuration Editor never crashes.
+- **Minimal Self-Contained VST2 ABI (`include/vst2comp/vst2_abi.hpp`)**: No external Steinberg VST SDK required; `static_assert`s verify every `AEffect` field offset on x64 against Equalizer APO's `aeffectx.h`.
+- **Native Win32 Editor (`include/vst2comp/editor.hpp`, `src/editor.cpp`)**: Hosts plain Win32 child controls (`COMBOBOX`, `BUTTON` checkboxes, `msctls_trackbar32` sliders, and subclassed `EDIT` boxes with Enter/Escape handling) inside the host's `HWND` from `effEditOpen`, notifying Equalizer APO via `audioMasterAutomate` and syncing via `AtomicParamBank::revision()`. Zero windows or GDI objects are created when running headless in `audiodg.exe`.
 - **Static Instance Pool (`src/vst2_plugin.cpp`)**: Up to 16 simultaneous stereo instances live in a static lock-free atomic slot pool (Equalizer APO instantiates 1 for stereo and up to 4 for 7.1 surround) — zero `new`/`malloc` even during plugin creation.
 - **Wait-Free Audio Thread (`include/vst2comp/params.hpp`, `include/vst2comp/compressor.hpp`)**:
   - Parameters are published via a cache-line-aligned `AtomicParamBank` (`std::array<std::atomic<float>, 12>` + `std::atomic<uint32_t> revision`).
@@ -149,7 +151,7 @@ VSTPlugin: Library vst2-compressor.dll Threshold 0.533 Ratio 0.263
 
 ### Build (Recommended: `clang-cl` + `lld-link` + Native CPU Arch)
 
-Run `build.bat`, or invoke CMake directly:
+From a Visual Studio / LLVM developer shell (with `clang-cl`, `lld-link`, `cmake`, and `ninja` on `PATH`):
 
 ```bat
 cmake -S . -B build -G Ninja ^
@@ -187,7 +189,7 @@ The test suite covers:
 - `fast_math_test` — accuracy of `fast_log2`/`fast_exp2`/`linear_to_db`/`db_to_linear`, soft-ceiling monotonicity, and NaN/Inf/subnormal sanitization.
 - `compressor_test` — unity passthrough, steady-state ratio accuracy, soft-knee curve, stereo linking, voice-call dynamic range leveling, sidechain HPF rumble rejection, output ceiling limiting, NaN resilience, lock-free parameter bank, and throughput benchmark.
 - `config_test` — preset loading, partial overrides, clamping, malformed JSON recovery, and DLL/Equalizer APO path resolution.
-- `vst2_host_test` — loads the compiled `vst2-compressor.dll` via `LoadLibraryW` + `GetProcAddress("VSTPluginMain")`, runs the full Equalizer APO lifecycle, checks `effEditGetRect` crash safety, verifies 4-instance surround pooling, and tests live sidecar JSON hot-reload during audio processing.
+- `vst2_host_test` — loads the compiled `vst2-compressor.dll` via `LoadLibraryW` + `GetProcAddress("VSTPluginMain")`, runs the full Equalizer APO lifecycle, exercises the Win32 editor GUI (presets, sliders, number inputs, checkboxes, invalid input revert, and `effEditIdle` sync), verifies 4-instance surround pooling, and tests live sidecar JSON hot-reload during audio processing.
 
 ---
 

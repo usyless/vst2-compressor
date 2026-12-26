@@ -6,6 +6,7 @@ foreach(src IN LISTS test_sources)
     target_link_libraries(${name} PRIVATE vst2comp_common)
     if(name STREQUAL "vst2_host_test")
         add_dependencies(${name} vst2-compressor)
+        target_link_libraries(${name} PRIVATE user32)
         target_compile_definitions(${name} PRIVATE
             VST2COMP_DLL_PATH="$<TARGET_FILE:vst2-compressor>"
         )

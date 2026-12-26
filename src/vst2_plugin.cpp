@@ -1,6 +1,7 @@
 #include "vst2comp/compressor.hpp"
 #include "vst2comp/config.hpp"
 #include "vst2comp/config_watcher.hpp"
+#include "vst2comp/editor.hpp"
 #include "vst2comp/vst2_abi.hpp"
 #include "vst2comp_version.h"
 
@@ -47,6 +48,7 @@ public:
     CompressorPlugin() noexcept = default;
 
     ~CompressorPlugin() noexcept {
+        editor_.close();
         watcher_.stop();
     }
 
@@ -67,7 +69,8 @@ public:
         effect_.numParams = static_cast<int32_t>(kParamCount);
         effect_.numInputs = 2;
         effect_.numOutputs = 2;
-        effect_.flags = kEffFlagsCanReplacing;
+        effect_.flags = static_cast<int32_t>(
+            static_cast<uint32_t>(kEffFlagsCanReplacing) | static_cast<uint32_t>(kEffFlagsHasEditor));
         effect_.initialDelay = 0;
         effect_.ioRatio = 1.0f;
         effect_.object = this;
@@ -92,6 +95,9 @@ public:
         compressor_.prepare(dsp::StereoCompressor::kDefaultSampleRate);
         compressor_.apply_params(audio_params_);
         compressor_.snap_smoothing();
+
+        editor_.bind(dll_module_handle().load(std::memory_order_acquire),
+                     &effect_, host_callback_, &param_bank_, &current_program_);
     }
 
     [[nodiscard]] AEffect* effect_ptr() noexcept {
@@ -115,8 +121,25 @@ public:
     }
 
     void on_close() noexcept {
+        editor_.close();
         watcher_.stop();
         compressor_.reset();
+    }
+
+    [[nodiscard]] VstRect* editor_rect() noexcept {
+        return editor_.rect();
+    }
+
+    [[nodiscard]] bool on_edit_open(HWND parent_hwnd) noexcept {
+        return editor_.open(parent_hwnd);
+    }
+
+    void on_edit_close() noexcept {
+        editor_.close();
+    }
+
+    void on_edit_idle() noexcept {
+        editor_.idle();
     }
 
     void on_set_program(int32_t program) noexcept {
@@ -251,6 +274,7 @@ private:
     ConfigReadBuffer startup_buffer_{};
     glz::context startup_ctx_{};
     SidecarConfigWatcher watcher_{};
+    Win32Editor editor_{};
 };
 
 struct PluginSlot {
@@ -293,8 +317,6 @@ PluginPool& plugin_pool() noexcept {
 
 intptr_t CompressorPlugin::vst_dispatcher(AEffect* effect, int32_t opcode, int32_t index,
                                           intptr_t value, void* ptr, float opt) noexcept {
-    static VstRect kEmptyRect{.top = 0, .left = 0, .bottom = 0, .right = 0};
-
     CompressorPlugin* self = from_effect(effect);
     if (self == nullptr || opcode < 0 || opcode > 255) {
         return 0;
@@ -374,16 +396,22 @@ intptr_t CompressorPlugin::vst_dispatcher(AEffect* effect, int32_t opcode, int32
             return 1;
 
         case EffOpcode::EditGetRect:
-            // Equalizer APO's Configuration Editor unconditionally dereferences rect after effEditGetRect
-            // even for headless plugins; returning an empty static rect prevents an access violation.
             if (ptr != nullptr) {
-                *static_cast<VstRect**>(ptr) = &kEmptyRect;
+                *static_cast<VstRect**>(ptr) = self->editor_rect();
             }
             return 1;
 
         case EffOpcode::EditOpen:
+            return self->on_edit_open(static_cast<HWND>(ptr)) ? 1 : 0;
+
         case EffOpcode::EditClose:
+            self->on_edit_close();
+            return 0;
+
         case EffOpcode::EditIdle:
+            self->on_edit_idle();
+            return 0;
+
         case EffOpcode::EditTop:
             return 0;
 
@@ -446,10 +474,13 @@ float CompressorPlugin::vst_get_parameter(AEffect* effect, int32_t index) noexce
 
 } // namespace
 
-BOOL WINAPI DllMain(HINSTANCE hinst_dll, DWORD fdw_reason, LPVOID /*lpv_reserved*/) {
+BOOL WINAPI DllMain(HINSTANCE hinst_dll, DWORD fdw_reason, LPVOID lpv_reserved) {
     if (fdw_reason == DLL_PROCESS_ATTACH) {
         dll_module_handle().store(hinst_dll, std::memory_order_release);
         (void)DisableThreadLibraryCalls(hinst_dll);
+    } else if (fdw_reason == DLL_PROCESS_DETACH && lpv_reserved == nullptr) {
+        vst2comp::Win32Editor::unregister_window_class(
+            dll_module_handle().load(std::memory_order_acquire));
     }
     return TRUE;
 }

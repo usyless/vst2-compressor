@@ -1,13 +1,16 @@
 #include "check.hpp"
 #include "vst2comp/config.hpp"
+#include "vst2comp/editor.hpp"
 #include "vst2comp/fast_math.hpp"
 #include "vst2comp/params.hpp"
 #include "vst2comp/vst2_abi.hpp"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <wil/resource.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -25,12 +28,27 @@ using namespace vst2comp::vst2;
 
 using VstMainFn = AEffect* (*)(AudioMasterCallback);
 
-intptr_t test_host_callback(AEffect* /*effect*/, int32_t opcode, int32_t /*index*/,
+std::atomic<int32_t>& automate_call_count() noexcept {
+    static std::atomic<int32_t> count{0};
+    return count;
+}
+
+std::atomic<int32_t>& last_automated_index() noexcept {
+    static std::atomic<int32_t> idx{-1};
+    return idx;
+}
+
+intptr_t test_host_callback(AEffect* /*effect*/, int32_t opcode, int32_t index,
                             intptr_t /*value*/, void* /*ptr*/, float /*opt*/) noexcept {
     if (opcode == static_cast<int32_t>(HostOpcode::Version)) {
         return kVstVersion2400;
     }
     if (opcode == static_cast<int32_t>(HostOpcode::WillReplaceOrAccumulate)) {
+        return 1;
+    }
+    if (opcode == static_cast<int32_t>(HostOpcode::Automate)) {
+        last_automated_index().store(index, std::memory_order_relaxed);
+        automate_call_count().fetch_add(1, std::memory_order_relaxed);
         return 1;
     }
     return 0;
@@ -90,7 +108,7 @@ int main() {
             CHECK(fx->numOutputs == 2);
             const auto flags_u = static_cast<uint32_t>(fx->flags);
             CHECK((flags_u & static_cast<uint32_t>(kEffFlagsCanReplacing)) != 0u);
-            CHECK((flags_u & static_cast<uint32_t>(kEffFlagsHasEditor)) == 0u);
+            CHECK((flags_u & static_cast<uint32_t>(kEffFlagsHasEditor)) != 0u);
             CHECK((flags_u & static_cast<uint32_t>(kEffFlagsProgramChunks)) == 0u);
             CHECK(fx->initialDelay == 0);
             CHECK(std::cmp_equal(fx->numParams, kParamCount));
@@ -108,14 +126,144 @@ int main() {
             const float loaded_thresh_db = normalized_to_plain(ParamId::ThresholdDb, loaded_thresh_norm);
             CHECK(std::fabs(loaded_thresh_db - (-28.0f)) < 0.05f);
 
-            // 2. Verify Equalizer APO's effEditGetRect never leaves rect uninitialized (Ticket #138 safety)
-            VstRect* rect = nullptr;
-            const intptr_t rect_res = fx->dispatcher(fx, static_cast<int32_t>(EffOpcode::EditGetRect),
-                                                     0, 0, static_cast<void*>(&rect), 0.0f);
-            CHECK(rect_res == 1);
-            CHECK(rect != nullptr);
-            CHECK(rect->right - rect->left == 0);
-            CHECK(rect->bottom - rect->top == 0);
+            // 2. Verify parameter number parsing helpers
+            {
+                float parsed = 0.0f;
+                CHECK(parse_param_number(ParamId::ThresholdDb, " -18.5 ", parsed));
+                CHECK(std::fabs(parsed - (-18.5f)) < 1e-4f);
+                CHECK(parse_param_number(ParamId::Mix, "50.0", parsed));
+                CHECK(std::fabs(parsed - 0.5f) < 1e-4f);
+                CHECK(parse_param_number(ParamId::ThresholdDb, "-999", parsed));
+                CHECK(std::fabs(parsed - (-60.0f)) < 1e-4f);
+                CHECK(!parse_param_number(ParamId::Ratio, "not_a_number", parsed));
+                CHECK(!parse_param_number(ParamId::Ratio, "   ", parsed));
+            }
+
+            // 2b. Verify Win32 VST2 editor GUI lifecycle, presets, sliders, number inputs, and checkboxes
+            {
+                VstRect* rect = nullptr;
+                const intptr_t rect_res = fx->dispatcher(fx, static_cast<int32_t>(EffOpcode::EditGetRect),
+                                                         0, 0, static_cast<void*>(&rect), 0.0f);
+                CHECK(rect_res == 1);
+                CHECK(rect != nullptr);
+                CHECK(rect->right - rect->left == Win32Editor::kEditorWidth);
+                CHECK(rect->bottom - rect->top == Win32Editor::kEditorHeight);
+
+                const HWND host_hwnd = CreateWindowExW(
+                    0, L"STATIC", L"TestHost", WS_POPUP,
+                    0, 0, 500, 500, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                CHECK(host_hwnd != nullptr);
+
+                const intptr_t open_res = fx->dispatcher(
+                    fx, static_cast<int32_t>(EffOpcode::EditOpen), 0, 0, host_hwnd, 0.0f);
+                CHECK(open_res == 1);
+
+                const HWND editor_hwnd = GetWindow(host_hwnd, GW_CHILD);
+                CHECK(editor_hwnd != nullptr);
+
+                const HWND preset_combo = GetDlgItem(editor_hwnd, Win32Editor::kIdPresetCombo);
+                const HWND enabled_cb =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdCheckBase + static_cast<int>(ParamId::Enabled));
+                const HWND auto_makeup_cb =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdCheckBase + static_cast<int>(ParamId::AutoMakeup));
+                const HWND thresh_slider =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdSliderBase + static_cast<int>(ParamId::ThresholdDb));
+                const HWND thresh_edit =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdEditBase + static_cast<int>(ParamId::ThresholdDb));
+                const HWND ratio_edit =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdEditBase + static_cast<int>(ParamId::Ratio));
+                const HWND mix_slider =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdSliderBase + static_cast<int>(ParamId::Mix));
+                const HWND mix_edit =
+                    GetDlgItem(editor_hwnd, Win32Editor::kIdEditBase + static_cast<int>(ParamId::Mix));
+                CHECK(preset_combo != nullptr);
+                CHECK(enabled_cb != nullptr);
+                CHECK(auto_makeup_cb != nullptr);
+                CHECK(thresh_slider != nullptr);
+                CHECK(thresh_edit != nullptr);
+                CHECK(ratio_edit != nullptr);
+                CHECK(mix_slider != nullptr);
+                CHECK(mix_edit != nullptr);
+
+                // Initial sidecar preset is Voice Call (index 2)
+                CHECK(SendMessageW(preset_combo, CB_GETCURSEL, 0, 0) == static_cast<LRESULT>(PresetId::VoiceCall));
+                CHECK(SendMessageW(enabled_cb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                CHECK(SendMessageW(auto_makeup_cb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+                // Select Quiet Listening preset (index 1: Threshold = -32 dB)
+                automate_call_count().store(0, std::memory_order_relaxed);
+                (void)SendMessageW(preset_combo, CB_SETCURSEL, static_cast<WPARAM>(PresetId::QuietListening), 0);
+                (void)SendMessageW(editor_hwnd, WM_COMMAND,
+                                   MAKEWPARAM(Win32Editor::kIdPresetCombo, CBN_SELCHANGE),
+                                   reinterpret_cast<LPARAM>(preset_combo));
+                const float ql_thresh = normalized_to_plain(
+                    ParamId::ThresholdDb, fx->getParameter(fx, static_cast<int32_t>(ParamId::ThresholdDb)));
+                CHECK(std::fabs(ql_thresh - (-32.0f)) < 0.05f);
+                CHECK(automate_call_count().load(std::memory_order_relaxed) > 0);
+
+                // Drag Threshold slider to 500 (-30.0 dB) -> updates param, edit box, and switches preset to Custom
+                (void)SendMessageW(thresh_slider, TBM_SETPOS, TRUE, 500);
+                (void)SendMessageW(editor_hwnd, WM_HSCROLL, MAKEWPARAM(TB_THUMBPOSITION, 500),
+                                   reinterpret_cast<LPARAM>(thresh_slider));
+                const float slider_thresh = normalized_to_plain(
+                    ParamId::ThresholdDb, fx->getParameter(fx, static_cast<int32_t>(ParamId::ThresholdDb)));
+                CHECK(std::fabs(slider_thresh - (-30.0f)) < 0.05f);
+                std::array<wchar_t, 32> text_buf{};
+                (void)GetWindowTextW(thresh_edit, text_buf.data(), static_cast<int>(text_buf.size()));
+                CHECK(std::wstring_view{text_buf.data()} == L"-30.0");
+                CHECK(SendMessageW(preset_combo, CB_GETCURSEL, 0, 0) == Win32Editor::kCustomPresetIndex);
+
+                // Type Ratio "8.0" and press Enter in the subclassed EDIT control
+                (void)SetWindowTextW(ratio_edit, L"8.0");
+                (void)SendMessageW(ratio_edit, WM_KEYDOWN, VK_RETURN, 0);
+                const float edited_ratio = normalized_to_plain(
+                    ParamId::Ratio, fx->getParameter(fx, static_cast<int32_t>(ParamId::Ratio)));
+                CHECK(std::fabs(edited_ratio - 8.0f) < 0.05f);
+
+                // Invalid text reverts cleanly without corrupting the Ratio parameter
+                (void)SetWindowTextW(ratio_edit, L"oops");
+                (void)SendMessageW(editor_hwnd, WM_COMMAND,
+                                   MAKEWPARAM(Win32Editor::kIdEditBase + static_cast<int>(ParamId::Ratio),
+                                              EN_KILLFOCUS),
+                                   reinterpret_cast<LPARAM>(ratio_edit));
+                (void)GetWindowTextW(ratio_edit, text_buf.data(), static_cast<int>(text_buf.size()));
+                CHECK(std::wstring_view{text_buf.data()} == L"8.0");
+
+                // Type Mix "50.0" (%) and blur -> 0.5 plain and slider at 500
+                (void)SetWindowTextW(mix_edit, L"50.0");
+                (void)SendMessageW(editor_hwnd, WM_COMMAND,
+                                   MAKEWPARAM(Win32Editor::kIdEditBase + static_cast<int>(ParamId::Mix),
+                                              EN_KILLFOCUS),
+                                   reinterpret_cast<LPARAM>(mix_edit));
+                CHECK(std::fabs(fx->getParameter(fx, static_cast<int32_t>(ParamId::Mix)) - 0.5f) < 1e-3f);
+                CHECK(SendMessageW(mix_slider, TBM_GETPOS, 0, 0) == 500);
+
+                // Toggle AutoMakeup checkbox off
+                (void)SendMessageW(auto_makeup_cb, BM_SETCHECK, BST_UNCHECKED, 0);
+                (void)SendMessageW(editor_hwnd, WM_COMMAND,
+                                   MAKEWPARAM(Win32Editor::kIdCheckBase + static_cast<int>(ParamId::AutoMakeup),
+                                              BN_CLICKED),
+                                   reinterpret_cast<LPARAM>(auto_makeup_cb));
+                CHECK(fx->getParameter(fx, static_cast<int32_t>(ParamId::AutoMakeup)) < 0.5f);
+
+                // External setParameter + effEditIdle syncs GUI controls back from the parameter bank
+                fx->setParameter(fx, static_cast<int32_t>(ParamId::ThresholdDb), 0.25f);
+                fx->dispatcher(fx, static_cast<int32_t>(EffOpcode::EditIdle), 0, 0, nullptr, 0.0f);
+                CHECK(SendMessageW(thresh_slider, TBM_GETPOS, 0, 0) == 250);
+                (void)GetWindowTextW(thresh_edit, text_buf.data(), static_cast<int>(text_buf.size()));
+                CHECK(std::wstring_view{text_buf.data()} == L"-45.0");
+
+                // Restore Voice Call preset via GUI before audio tests below
+                (void)SendMessageW(preset_combo, CB_SETCURSEL, static_cast<WPARAM>(PresetId::VoiceCall), 0);
+                (void)SendMessageW(editor_hwnd, WM_COMMAND,
+                                   MAKEWPARAM(Win32Editor::kIdPresetCombo, CBN_SELCHANGE),
+                                   reinterpret_cast<LPARAM>(preset_combo));
+
+                // Close editor cleanly
+                fx->dispatcher(fx, static_cast<int32_t>(EffOpcode::EditClose), 0, 0, nullptr, 0.0f);
+                CHECK(GetWindow(host_hwnd, GW_CHILD) == nullptr);
+                (void)DestroyWindow(host_hwnd);
+            }
 
             // 3. Verify Equalizer APO parameter discovery + processing flow
             fx->dispatcher(fx, static_cast<int32_t>(EffOpcode::SetSampleRate), 0, 0, nullptr, 48000.0f);

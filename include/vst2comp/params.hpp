@@ -247,6 +247,42 @@ inline constexpr std::array<PresetInfo, kPresetCount> kPresets{{
     return spec.min_val + (clamped * (spec.max_val - spec.min_val));
 }
 
+[[nodiscard]] inline float plain_to_ui_value(ParamId id, float plain) noexcept {
+    return (id == ParamId::Mix) ? (plain * 100.0f) : plain;
+}
+
+[[nodiscard]] inline float ui_value_to_plain(ParamId id, float ui_value) noexcept {
+    return (id == ParamId::Mix) ? (ui_value * 0.01f) : ui_value;
+}
+
+[[nodiscard]] inline bool parse_param_number(ParamId id, std::string_view text, float& out_plain) noexcept {
+    const auto is_space = [](char c) noexcept -> bool {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    while (!text.empty() && is_space(text.front())) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && is_space(text.back())) {
+        text.remove_suffix(1);
+    }
+    if (text.empty()) {
+        return false;
+    }
+
+    float parsed_ui = 0.0f;
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, parsed_ui);
+    if (ec != std::errc{} || ptr == begin || !std::isfinite(parsed_ui)) {
+        return false;
+    }
+
+    const auto& spec = kParamSpecs[static_cast<size_t>(id)];
+    const float plain = ui_value_to_plain(id, parsed_ui);
+    out_plain = std::clamp(plain, spec.min_val, spec.max_val);
+    return true;
+}
+
 [[nodiscard]] inline usylibpp::strings::FixedString<32> format_param_display(ParamId id, float norm) noexcept {
     usylibpp::strings::FixedString<32> out;
     const auto& spec = kParamSpecs[static_cast<size_t>(id)];
@@ -255,7 +291,7 @@ inline constexpr std::array<PresetInfo, kPresetCount> kPresets{{
         out.assign(plain >= 0.5f ? "On" : "Off");
         return out;
     }
-    const float display_val = (id == ParamId::Mix) ? (plain * 100.0f) : plain;
+    const float display_val = plain_to_ui_value(id, plain);
     std::array<char, 24> buf{};
     const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), display_val,
                                          std::chars_format::fixed, 1);

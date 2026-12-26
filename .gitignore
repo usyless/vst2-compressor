@@ -5,4 +5,5 @@ dist/
 .idea/
 .cache/
 .claude/
+build.bat
 compile_commands.json
