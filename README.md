@@ -1,6 +1,9 @@
 <h1 align="center">vst2-compressor</h1>
 <h3 align="center">Headless, Zero-Latency, Lock-Free VST2 Audio Compressor for Equalizer APO</h3>
 
+> [!IMPORTANT]
+> **Notice: This entire application, architecture, and codebase is 100% AI-generated.**
+
 A minimal, high-efficiency 64-bit Windows **VST2** audio compressor written in **C++23** using [`usylibpp`](https://github.com/usyless/usylibpp) (with `glaze` and `WIL`), designed specifically for system-wide leveling in **Equalizer APO** — evening out dynamic range for quiet/late-night listening or balancing speakers of wildly different volumes in voice calls.
 
 - **No GUI / No Graphics**: Headless DLL with zero `user32`/`gdi32`/UI dependencies — only imports `KERNEL32.dll` (statically linked CRT `/MT`).
